@@ -1971,21 +1971,25 @@ function htmlListaPedidos(){
 }
 
 /* ==================================================================
-   IMPORTAR PEDIDO DE PLANILHA OU PDF — com IA (Gemini)
-   A chave do Gemini é SUA e fica só neste navegador, numa gaveta própria do
-   localStorage, FORA do BD: não entra no Backup e não vai para o GitHub.
+   IMPORTAR PEDIDO DE PLANILHA OU PDF — com IA (OpenAI ou Gemini)
+   A chave é SUA e fica só neste navegador, numa gaveta própria do localStorage,
+   FORA do BD: não entra no Backup e não vai para o GitHub. Quem atende é
+   decidido pela chave: "sk-…" = OpenAI, "AIza…" = Gemini.
    A IA só PROPÕE. Nada vira pedido antes da tela de conferência, e o id que a
    IA devolve é conferido contra o catálogo (id que não existe = não achou;
    medida diferente da do catálogo = linha amarela para você olhar).
    ================================================================== */
-const CHAVE_IA = 'vammo_ferramentas_gemini';
-const MODELO_IA = 'gemini-2.5-flash-lite';
+const CHAVE_IA = 'vammo_ferramentas_gemini';          // nome antigo da gaveta; guarda a chave de qualquer uma das duas
+const CHAVE_IA_MODELO = 'vammo_ferramentas_ia_modelo';
+const MODELO_GEMINI = 'gemini-2.5-flash-lite';
 const XLSX_CDN = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
 const TETO_TEXTO_IA = 150000;      // caracteres de texto do arquivo; acima disso, recusa (nada é cortado calado)
 const TETO_PDF_IA = 15 * 1024 * 1024;
 let IMPORT_IA = null;              // proposta da IA em conferência
 
 function chaveIA(){ try{ return localStorage.getItem(CHAVE_IA) || ''; }catch(e){ return ''; } }
+const provedorIA = () => chaveIA().startsWith('sk-') ? 'openai' : 'gemini';
+const nomeProvedorIA = () => provedorIA() === 'openai' ? 'OpenAI' : 'Gemini';
 
 function importarPedidoIA(){
   if(!chaveIA()){ telaChaveIA(true); return; }
@@ -1993,14 +1997,22 @@ function importarPedidoIA(){
 }
 function telaChaveIA(depoisEscolhe){
   const tem = !!chaveIA();
-  janela('<h3>🔑 Chave do Gemini</h3>' +
+  let modelo = '';
+  try{ modelo = (JSON.parse(localStorage.getItem(CHAVE_IA_MODELO) || '{}').m) || ''; }catch(e){}
+  janela('<h3>🔑 Chave da IA</h3>' +
     '<p style="color:var(--txt2);font-size:12.5px;margin-top:0">Quem lê a planilha ou o PDF e casa os itens com o catálogo ' +
-    'é o Gemini, com a <b>sua</b> chave. Ela fica guardada só neste navegador: não entra no Backup, não vai para o ' +
-    'GitHub e quem abrir o link em outro computador não a vê. Para gerar uma: ' +
-    '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--ciano)">aistudio.google.com/apikey</a>.</p>' +
+    'é a IA da <b>sua</b> conta: <b>OpenAI</b> (chave que começa com <code>sk-</code>, de ' +
+    '<a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" style="color:var(--ciano)">platform.openai.com/api-keys</a>) ' +
+    'ou <b>Gemini</b> (começa com <code>AIza</code>, de ' +
+    '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--ciano)">aistudio.google.com/apikey</a>). ' +
+    'A chave fica guardada só neste navegador: não entra no Backup, não vai para o GitHub e quem abrir o link em outro ' +
+    'computador não a vê.</p>' +
+    (tem ? '<div class="aviso ok">Guardada: chave da <b>' + nomeProvedorIA() + '</b>' +
+           (provedorIA() === 'openai' ? (modelo ? ' · modelo ' + esc(modelo) : ' · o modelo é escolhido na 1ª leitura') : ' · modelo ' + MODELO_GEMINI) +
+           '</div>' : '') +
     '<label class="campo">Chave</label>' +
     '<input id="ia-chave" type="password" autocomplete="off" spellcheck="false" placeholder="' +
-      (tem ? 'já tem uma chave guardada — em branco, ela fica' : 'AIza…') + '">' +
+      (tem ? 'já tem uma chave guardada — em branco, ela fica' : 'sk-… ou AIza…') + '">' +
     '<div class="linha" style="margin-top:14px">' +
       '<button class="primario" onclick="salvaChaveIA(' + (depoisEscolhe ? 'true' : 'false') + ')">' +
         (depoisEscolhe ? 'Guardar e escolher o arquivo' : 'Guardar') + '</button>' +
@@ -2011,17 +2023,18 @@ function telaChaveIA(depoisEscolhe){
 function salvaChaveIA(depoisEscolhe){
   const v = (document.getElementById('ia-chave').value || '').trim();
   if(v){
-    if(!/^[A-Za-z0-9_\-]{30,}$/.test(v)){
-      aviso('Isso não parece uma chave do Gemini (começa com AIza e tem uns 39 caracteres).', 5000); return;
+    if(!/^(sk-[A-Za-z0-9_\-]{20,}|AIza[A-Za-z0-9_\-]{30,})$/.test(v)){
+      aviso('Isso não parece uma chave da OpenAI (sk-…) nem do Gemini (AIza…). Copie a chave inteira.', 5000); return;
     }
-    try{ localStorage.setItem(CHAVE_IA, v); }catch(e){ aviso('O navegador não deixou guardar a chave.'); return; }
+    try{ localStorage.setItem(CHAVE_IA, v); localStorage.removeItem(CHAVE_IA_MODELO); }
+    catch(e){ aviso('O navegador não deixou guardar a chave.'); return; }
   } else if(!chaveIA()){ aviso('Cole a chave.'); return; }
   fechaJanela(); pintaPedidos();
   if(depoisEscolhe) escolheArquivoIA();
   else aviso('Chave guardada neste navegador.');
 }
 function apagaChaveIA(){
-  try{ localStorage.removeItem(CHAVE_IA); }catch(e){}
+  try{ localStorage.removeItem(CHAVE_IA); localStorage.removeItem(CHAVE_IA_MODELO); }catch(e){}
   fechaJanela(); pintaPedidos(); aviso('Chave apagada deste navegador.');
 }
 function escolheArquivoIA(){
@@ -2136,9 +2149,92 @@ const ESQUEMA_PEDIDO_IA = {
   },
   required: ['pedidos']
 };
-/* Erro do Google vem CRU na tela: "API key not valid", cota, cobrança — é ele que diz o que fazer. */
-async function chamaGeminiIA(partes){
-  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODELO_IA + ':generateContent', {
+/* As partes chegam neutras — {texto} ou {pdf, nome} — e cada provedor monta o seu formato.
+   Devolve {resp, modelo}. */
+async function chamaIA(partes){
+  if(provedorIA() === 'openai'){
+    const modelo = await modeloOpenAI();
+    return {resp: await chamaOpenAI(partes, modelo), modelo};
+  }
+  return {resp: await chamaGeminiIA(partes), modelo: MODELO_GEMINI};
+}
+
+/* OpenAI. Com chave errada, sem crédito ou acima do limite, a OpenAI responde o erro SEM a
+   permissão de CORS: o navegador não deixa ler o motivo e o fetch só diz "Failed to fetch".
+   Por isso a mensagem abaixo lista as causas em vez de fingir que sabe qual foi. */
+const OPENAI_SEM_MOTIVO = 'a OpenAI recusou a chamada sem dizer o motivo ao navegador. Quase sempre é: chave copiada ' +
+  'pela metade ou revogada, conta sem crédito na API (o ChatGPT Plus não vale para a API) ou limite atingido. ' +
+  'Confira em platform.openai.com (API keys e Billing) e troque a chave aqui';
+async function fetchOpenAI(url, opcoes){
+  try{ return await fetch(url, opcoes); }
+  catch(e){ throw new Error(OPENAI_SEM_MOTIVO + ' (' + (e && e.message || e) + ')'); }
+}
+/* O modelo NÃO é cravado: a lista de modelos muda. Na 1ª leitura pergunto à OpenAI quais a
+   conta tem e fico com o "mini" mais novo (barato e bom para isso); sem mini, o "nano". */
+function escolheModeloOpenAI(ids){
+  const ver = id => parseFloat((id.match(/^gpt-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
+  const limpos = ids.filter(id => /^gpt-\d+(\.\d+)?o?-(mini|nano)$/.test(id));   // sem data, sem áudio/realtime/busca
+  const melhor = suf => limpos.filter(id => id.endsWith('-' + suf)).sort((a, b) => ver(b) - ver(a))[0];
+  return melhor('mini') || melhor('nano') || null;
+}
+async function modeloOpenAI(){
+  const k = chaveIA();
+  try{
+    const g = JSON.parse(localStorage.getItem(CHAVE_IA_MODELO) || '{}');
+    if(g.m && g.k === k.slice(-6)) return g.m;
+  }catch(e){}
+  const r = await fetchOpenAI('https://api.openai.com/v1/models', {headers: {'Authorization': 'Bearer ' + k}});
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error('OpenAI respondeu HTTP ' + r.status + ': ' + ((j.error && j.error.message) || 'sem detalhe'));
+  const m = escolheModeloOpenAI((j.data || []).map(x => x.id));
+  if(!m) throw new Error('a sua conta da OpenAI não lista nenhum modelo "mini" ou "nano" para usar aqui');
+  try{ localStorage.setItem(CHAVE_IA_MODELO, JSON.stringify({k: k.slice(-6), m})); }catch(e){}
+  return m;
+}
+/* o esquema do Gemini vira JSON Schema estrito da OpenAI: tipo minúsculo, todo campo obrigatório, nada além */
+function esquemaOpenAI(s){
+  const o = {type: String(s.type).toLowerCase()};
+  if(s.enum) o.enum = s.enum;
+  if(s.items) o.items = esquemaOpenAI(s.items);
+  if(s.properties){
+    o.properties = {};
+    for(const [k, v] of Object.entries(s.properties)) o.properties[k] = esquemaOpenAI(v);
+    o.required = Object.keys(s.properties);
+    o.additionalProperties = false;
+  }
+  return o;
+}
+async function chamaOpenAI(partes, modelo){
+  const raciocina = /^o\d/.test(modelo) || parseFloat((modelo.match(/^gpt-(\d+(?:\.\d+)?)/) || [0, 0])[1]) >= 5;
+  const content = partes.map(p => p.pdf
+    ? {type: 'file', file: {filename: p.nome || 'documento.pdf', file_data: 'data:application/pdf;base64,' + base64DeBuffer(p.pdf)}}
+    : {type: 'text', text: p.texto});
+  const corpo = {model: modelo, messages: [{role: 'user', content}],
+    response_format: {type: 'json_schema', json_schema: {name: 'pedidos', strict: true, schema: esquemaOpenAI(ESQUEMA_PEDIDO_IA)}}};
+  if(raciocina) corpo.reasoning_effort = 'low'; else corpo.temperature = 0;   // modelo que raciocina não aceita temperature
+  const r = await fetchOpenAI('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + chaveIA()},
+    body: JSON.stringify(corpo)
+  });
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error('OpenAI respondeu HTTP ' + r.status + ' (' + modelo + '): ' + ((j.error && j.error.message) || 'sem detalhe'));
+  const c = (j.choices || [])[0];
+  if(!c) throw new Error('a OpenAI não devolveu resposta');
+  if(c.finish_reason === 'length')
+    throw new Error('a resposta da IA veio CORTADA (requisição grande demais) — divida o arquivo em partes e importe uma de cada vez');
+  if(c.message && c.message.refusal) throw new Error('a OpenAI se recusou: ' + c.message.refusal);
+  const txt = (c.message && c.message.content) || '';
+  try{ return JSON.parse(txt); }
+  catch(e){ throw new Error('a IA devolveu algo que não é JSON (' + (c.finish_reason || '?') + '): ' + txt.slice(0, 160)); }
+}
+
+/* Gemini. Erro do Google vem CRU na tela: "API key not valid", cota, cobrança — é ele que diz o que fazer. */
+async function chamaGeminiIA(partesNeutras){
+  const partes = partesNeutras.map(p => p.pdf
+    ? {inlineData: {mimeType: 'application/pdf', data: base64DeBuffer(p.pdf)}}
+    : {text: p.texto});
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODELO_GEMINI + ':generateContent', {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'x-goog-api-key': chaveIA()},
     body: JSON.stringify({
@@ -2161,7 +2257,7 @@ async function chamaGeminiIA(partes){
 
 async function lerParaPedidoIA(file){
   janela('<h3>📥 Lendo ' + esc(file.name) + '…</h3>' +
-    '<p style="color:var(--txt2);font-size:12.5px;margin:0">Tirando o texto do arquivo e pedindo à IA para casar cada linha ' +
+    '<p style="color:var(--txt2);font-size:12.5px;margin:0">Tirando o texto do arquivo e pedindo à IA (' + nomeProvedorIA() + ') para casar cada linha ' +
     'com o catálogo. Costuma levar de 5 a 30 segundos. Nada é gravado antes da sua conferência.</p>');
   try{
     const doc = await textoDoArquivoIA(file);
@@ -2170,12 +2266,12 @@ async function lerParaPedidoIA(file){
                       fmtN(TETO_TEXTO_IA, 0) + ' — divida em partes');
     if(doc.pdf && doc.pdf.byteLength > TETO_PDF_IA) throw new Error('PDF escaneado grande demais (máx. 15 MB)');
     if(!doc.texto.trim() && !doc.pdf) throw new Error('não achei texto nenhum nesse arquivo');
-    const partes = [{text: promptPedidoIA()}];
-    if(doc.pdf) partes.push({text: 'DOCUMENTO: ' + file.name + ' (PDF escaneado, em anexo)'},
-                            {inlineData: {mimeType: 'application/pdf', data: base64DeBuffer(doc.pdf)}});
-    else partes.push({text: 'DOCUMENTO: ' + file.name + ' — ' + doc.tipo + '\n\n' + doc.texto});
-    const resp = await chamaGeminiIA(partes);
+    const partes = [{texto: promptPedidoIA()}];
+    if(doc.pdf) partes.push({texto: 'DOCUMENTO: ' + file.name + ' (PDF escaneado, em anexo)'}, {pdf: doc.pdf, nome: file.name});
+    else partes.push({texto: 'DOCUMENTO: ' + file.name + ' — ' + doc.tipo + '\n\n' + doc.texto});
+    const {resp, modelo} = await chamaIA(partes);
     IMPORT_IA = propostaIA(resp, file.name, doc.tipo);
+    IMPORT_IA.modelo = nomeProvedorIA() + ' ' + modelo;
     if(!IMPORT_IA.pedidos.length) throw new Error('a IA não achou nenhuma ferramenta para comprar nesse arquivo' +
                                                   (IMPORT_IA.obs ? ' (' + IMPORT_IA.obs + ')' : ''));
     pintaImportIA();
@@ -2259,7 +2355,7 @@ function pintaImportIA(){
   const amarelas = imp.pedidos.reduce((s, pd) => s + pd.itens.filter(l => l.certeza !== 'alta' && l.escolha !== 'fora').length, 0);
   const novas = imp.pedidos.reduce((s, pd) => s + pd.itens.filter(l => l.escolha === 'novo').length, 0);
   janela('<h3>📥 Conferir o que a IA leu de ' + esc(imp.arquivo) + '</h3>' +
-    '<p style="color:var(--txt2);font-size:12.5px;margin-top:0">' + esc(imp.tipo) + ' · ' +
+    '<p style="color:var(--txt2);font-size:12.5px;margin-top:0">' + esc(imp.tipo) + ' · lido por ' + esc(imp.modelo || 'IA') + ' · ' +
       imp.pedidos.reduce((s, pd) => s + pd.itens.length, 0) + ' linhas em ' + imp.pedidos.length + ' pedido(s). ' +
       'Nada foi gravado ainda. Em <b style="color:var(--alerta)">amarelo</b>, o que a IA não teve certeza — confira a coluna "Vira no pedido".</p>' +
     (imp.obs ? '<div class="aviso at">A IA avisou: ' + esc(imp.obs) + '</div>' : '') +
@@ -2323,7 +2419,7 @@ function criaPedidosIA(){
     const p = {id: id(), numero: proxNumero(),
                fornecedorId: unico ? unico.id : '', fornecedor: unico ? unico.nome : '', contato: '',
                baseId: b.id, base: b.livre ? (pd.baseTexto || '') : b.nome,
-               obs: 'Importado de ' + imp.arquivo + ' com IA em ' + agora.toLocaleDateString('pt-BR') + '.',
+               obs: 'Importado de ' + imp.arquivo + ' com IA (' + (imp.modelo || '?') + ') em ' + agora.toLocaleDateString('pt-BR') + '.',
                status: 'rascunho', itens: [], historico: [{status: 'rascunho', iso: hojeISO()}],
                criadoEm: agora.toISOString()};
     BD.pedidos.push(p);          // antes do próximo proxNumero(), senão dois pedidos teriam o mesmo número
@@ -3099,7 +3195,7 @@ document.getElementById('janela').addEventListener('click', e => {
   if(e.target.id === 'janela') fechaJanela();
 });
 
-const APP_VERSAO = 'v20 · 11/12/2026';
+const APP_VERSAO = 'v21 · 11/12/2026';
 /* Duas abas do app gravam no mesmo lugar: a última a salvar apaga o que a outra fez. */
 window.addEventListener('storage', function(e){
   if(e.key !== CHAVE_LS) return;
