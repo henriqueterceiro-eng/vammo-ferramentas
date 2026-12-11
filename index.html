@@ -1396,6 +1396,15 @@ function addKitAoPedido(kid, quantidade){
   const p = pedidoAtual(), k = kit(kid);
   if(!p || !k) return;
   const vezes = quantidade > 0 ? quantidade : 1;
+  const {novos, somados} = poeKitNoPedido(p, k, vezes);
+  if(p.nf && p.nf.itens) p.nf.conferencia = confereNF(p, p.nf.itens, p.nf);
+  salva(); pintaPedidos();
+  const b = document.getElementById('busca-item'); if(b){ b.value=''; b.focus(); }
+  aviso(k.nome + (vezes>1 ? ' x'+fmtN(vezes,0) : '') + ' no pedido — ' +
+        (novos+somados) + ' ferramentas, recolhidas em uma linha só.');
+}
+/* o kit entra no pedido p (sem gravar nem repintar): serve ao botão e à importação com IA */
+function poeKitNoPedido(p, k, vezes){
   p.kitVezes = p.kitVezes || {};
   p.kitVezes[k.id] = (p.kitVezes[k.id] || 0) + vezes;
   p.kitsAbertos = p.kitsAbertos || {};
@@ -1408,11 +1417,7 @@ function addKitAoPedido(kid, quantidade){
     else { p.itens.push({catId: l.catId, nome: l.f.nome, un: l.f.un||'UN', qtd, preco: l.pu,
                          kitId: k.id, deKit: k.nome, kitBase: l.qtd || 1}); novos++; }
   }
-  if(p.nf && p.nf.itens) p.nf.conferencia = confereNF(p, p.nf.itens, p.nf);
-  salva(); pintaPedidos();
-  const b = document.getElementById('busca-item'); if(b){ b.value=''; b.focus(); }
-  aviso(k.nome + (vezes>1 ? ' x'+fmtN(vezes,0) : '') + ' no pedido — ' +
-        (novos+somados) + ' ferramentas, recolhidas em uma linha só.');
+  return {novos, somados};
 }
 
 /* ==================================================================
@@ -1938,6 +1943,8 @@ function htmlListaPedidos(){
       '<div class="linha" style="margin-bottom:12px">' +
         '<h2 style="margin:0">Pedidos <span class="cont">'+(ps.length?'('+ps.length+')':'')+'</span></h2>' +
         '<button class="mini" style="margin-left:auto" onclick="telaBases()">📍 Endereços das bases</button>' +
+        (chaveIA() ? '<button class="mini" title="Chave do Gemini guardada neste navegador" onclick="telaChaveIA(false)">🔑</button>' : '') +
+        '<button onclick="importarPedidoIA()" title="Lê a planilha ou o PDF da requisição e monta o pedido com IA">📥 Importar planilha ou PDF (IA)</button>' +
         '<button class="primario" onclick="novoPedido()">+ Novo pedido</button>' +
       '</div>' +
       (ps.length ?
@@ -1961,6 +1968,389 @@ function htmlListaPedidos(){
       }).join('') + '</tbody></table></div>'
       : '<div class="vazio">Nenhum pedido ainda. <b>+ Novo pedido</b> para montar o primeiro.</div>') +
     '</div>';
+}
+
+/* ==================================================================
+   IMPORTAR PEDIDO DE PLANILHA OU PDF — com IA (Gemini)
+   A chave do Gemini é SUA e fica só neste navegador, numa gaveta própria do
+   localStorage, FORA do BD: não entra no Backup e não vai para o GitHub.
+   A IA só PROPÕE. Nada vira pedido antes da tela de conferência, e o id que a
+   IA devolve é conferido contra o catálogo (id que não existe = não achou;
+   medida diferente da do catálogo = linha amarela para você olhar).
+   ================================================================== */
+const CHAVE_IA = 'vammo_ferramentas_gemini';
+const MODELO_IA = 'gemini-2.5-flash-lite';
+const XLSX_CDN = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+const TETO_TEXTO_IA = 150000;      // caracteres de texto do arquivo; acima disso, recusa (nada é cortado calado)
+const TETO_PDF_IA = 15 * 1024 * 1024;
+let IMPORT_IA = null;              // proposta da IA em conferência
+
+function chaveIA(){ try{ return localStorage.getItem(CHAVE_IA) || ''; }catch(e){ return ''; } }
+
+function importarPedidoIA(){
+  if(!chaveIA()){ telaChaveIA(true); return; }
+  escolheArquivoIA();
+}
+function telaChaveIA(depoisEscolhe){
+  const tem = !!chaveIA();
+  janela('<h3>🔑 Chave do Gemini</h3>' +
+    '<p style="color:var(--txt2);font-size:12.5px;margin-top:0">Quem lê a planilha ou o PDF e casa os itens com o catálogo ' +
+    'é o Gemini, com a <b>sua</b> chave. Ela fica guardada só neste navegador: não entra no Backup, não vai para o ' +
+    'GitHub e quem abrir o link em outro computador não a vê. Para gerar uma: ' +
+    '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--ciano)">aistudio.google.com/apikey</a>.</p>' +
+    '<label class="campo">Chave</label>' +
+    '<input id="ia-chave" type="password" autocomplete="off" spellcheck="false" placeholder="' +
+      (tem ? 'já tem uma chave guardada — em branco, ela fica' : 'AIza…') + '">' +
+    '<div class="linha" style="margin-top:14px">' +
+      '<button class="primario" onclick="salvaChaveIA(' + (depoisEscolhe ? 'true' : 'false') + ')">' +
+        (depoisEscolhe ? 'Guardar e escolher o arquivo' : 'Guardar') + '</button>' +
+      (tem ? '<button onclick="apagaChaveIA()">Apagar a chave deste navegador</button>' : '') +
+      '<button onclick="fechaJanela()">Cancelar</button></div>');
+  setTimeout(() => { const c = document.getElementById('ia-chave'); if(c) c.focus(); }, 50);
+}
+function salvaChaveIA(depoisEscolhe){
+  const v = (document.getElementById('ia-chave').value || '').trim();
+  if(v){
+    if(!/^[A-Za-z0-9_\-]{30,}$/.test(v)){
+      aviso('Isso não parece uma chave do Gemini (começa com AIza e tem uns 39 caracteres).', 5000); return;
+    }
+    try{ localStorage.setItem(CHAVE_IA, v); }catch(e){ aviso('O navegador não deixou guardar a chave.'); return; }
+  } else if(!chaveIA()){ aviso('Cole a chave.'); return; }
+  fechaJanela(); pintaPedidos();
+  if(depoisEscolhe) escolheArquivoIA();
+  else aviso('Chave guardada neste navegador.');
+}
+function apagaChaveIA(){
+  try{ localStorage.removeItem(CHAVE_IA); }catch(e){}
+  fechaJanela(); pintaPedidos(); aviso('Chave apagada deste navegador.');
+}
+function escolheArquivoIA(){
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = '.xlsx,.xls,.ods,.csv,.txt,.pdf';
+  inp.onchange = () => { if(inp.files[0]) lerParaPedidoIA(inp.files[0]); };
+  inp.click();
+}
+
+function carregaScript(src){
+  return new Promise((ok, falha) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = ok;
+    s.onerror = () => falha(new Error('não consegui carregar o leitor de planilha (' + src + ')'));
+    document.head.appendChild(s);
+  });
+}
+/* Texto do arquivo, do jeito que uma pessoa leria: planilha = uma seção por aba
+   (o nome da aba costuma ser a base); PDF = uma linha por altura da página, para a
+   tabela continuar sendo tabela. PDF escaneado (só imagem) vai inteiro para a IA. */
+async function textoDoArquivoIA(file){
+  const nome = file.name.toLowerCase();
+  if(/\.(xlsx|xls|ods)$/.test(nome)){
+    if(!window.XLSX) await carregaScript(XLSX_CDN);
+    const wb = XLSX.read(await file.arrayBuffer(), {type: 'array'});
+    // célula crua separada por " ; " (sem as aspas do CSV: 1/2" tem de chegar como 1/2")
+    const partes = wb.SheetNames.map(n => {
+      const linhas = XLSX.utils.sheet_to_json(wb.Sheets[n], {header: 1, blankrows: false, defval: '', raw: false})
+        .map(r => r.map(c => String(c).replace(/\s+/g, ' ').trim()))
+        .filter(r => r.some(c => c))
+        .map(r => { while(r.length && !r[r.length - 1]) r.pop(); return r.join(' ; '); });
+      return linhas.length ? '=== ABA: ' + n + ' ===\n' + linhas.join('\n') : '';
+    }).filter(Boolean);
+    return {texto: partes.join('\n\n'), tipo: 'planilha (' + wb.SheetNames.length + ' aba' + (wb.SheetNames.length > 1 ? 's' : '') + ')'};
+  }
+  if(/\.pdf$/.test(nome)){
+    const buf = await file.arrayBuffer();
+    const doc = await pdfjsLib.getDocument({data: buf.slice(0)}).promise;   // o pdf.js toma posse do buffer: vai uma cópia
+    let texto = '';
+    for(let p = 1; p <= doc.numPages; p++){
+      const cont = await (await doc.getPage(p)).getTextContent();
+      const its = cont.items.filter(i => i.str && i.str.trim())
+        .map(i => ({x: i.transform[4], y: i.transform[5], s: i.str}))
+        .sort((a, b) => b.y - a.y || a.x - b.x);
+      const linhas = [];
+      for(const it of its){
+        const ult = linhas[linhas.length - 1];
+        if(ult && Math.abs(ult.y - it.y) <= 3) ult.its.push(it);
+        else linhas.push({y: it.y, its: [it]});
+      }
+      texto += '=== PÁGINA ' + p + ' ===\n' +
+        linhas.map(l => l.its.sort((a, b) => a.x - b.x).map(i => i.s).join(' ')).join('\n') + '\n';
+    }
+    if(texto.replace(/=== PÁGINA \d+ ===/g, '').replace(/\s/g, '').length < 40)
+      return {texto: '', pdf: buf, tipo: 'PDF escaneado (' + doc.numPages + ' pág.)'};
+    return {texto, tipo: 'PDF (' + doc.numPages + ' pág.)'};
+  }
+  return {texto: await file.text(), tipo: 'texto'};
+}
+function base64DeBuffer(buf){
+  const u = new Uint8Array(buf); let s = '';
+  for(let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+function promptPedidoIA(){
+  garanteBases(); garanteKits();
+  const cat = BD.catalogo.slice().sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')).map(f =>
+    f.id + ' | ' + f.nome +
+    ((f.apelidos || []).length ? ' | na nota: ' + f.apelidos.slice(0, 3).join(' / ') : '')).join('\n');
+  const kits = (BD.kits || []).map(k => k.id + ' | ' + k.nome + ' | ' + (k.itens || []).length + ' ferramentas').join('\n');
+  const bases = BD.bases.map(b => b.id + ' | ' + (b.livre ? 'nova base ou outro destino (escreva o nome em base_texto)' : b.nome)).join('\n');
+  return [
+    'Você monta pedidos de compra de ferramentas da Vammo (oficina de motos elétricas) a partir de uma requisição em planilha ou PDF.',
+    '',
+    'REGRAS',
+    '1. Um pedido por base de destino. A base vem do nome da aba, de um título, de uma coluna ou do texto. ' +
+      'São Bernardo = SBC. Se a planilha tem uma coluna de quantidade por base, faça um pedido por coluna e pule quantidade zero ou vazia. ' +
+      'Se o documento não diz a base, devolva um pedido só, com base_id "".',
+    '2. Cada ferramenta pedida vira um item: texto = a descrição COMO ESTÁ no documento (sem traduzir); ' +
+      'qtd = a quantidade pedida, número inteiro. Sem quantidade escrita: qtd 1 e certeza "baixa".',
+    '3. catalogo_id = o id do CATÁLOGO que é a MESMA ferramenta: mesmo tipo E mesma medida (10mm não é 12mm; 1/2" não é 3/8"). ' +
+      'Marca, material e código do fornecedor não importam. Nomes de oficina: allen = hexagonal; chave L = biela; ' +
+      'philips = phillips = cruzada; bico = telefone = meia cana; extensor = extensão; catraca = roquete; pneumática = impacto. ' +
+      'Se não existe no catálogo, ou se fica em dúvida entre medidas, devolva "". NUNCA invente um id.',
+    '4. kit_id só quando a linha pede o KIT inteiro (ex.: "carrinho completo"): qtd = número de kits e catalogo_id "".',
+    '5. Ignore cabeçalho, totais, preços, assinaturas, observações e linhas que não são ferramenta a comprar.',
+    '6. certeza: "alta" = é claramente a mesma ferramenta e medida; "media" = provável; "baixa" = chute ou não achou.',
+    '7. observacao: uma frase curta só se algo do documento ficou de fora ou é ambíguo; senão "".',
+    '',
+    'BASES (id | nome)', bases, '',
+    'KITS (id | nome)', kits || '(nenhum)', '',
+    'CATÁLOGO (id | nome | como veio na nota)', cat || '(vazio)'
+  ].join('\n');
+}
+const ESQUEMA_PEDIDO_IA = {
+  type: 'OBJECT',
+  properties: {
+    pedidos: {type: 'ARRAY', items: {type: 'OBJECT', properties: {
+      base_id: {type: 'STRING'},
+      base_texto: {type: 'STRING'},
+      itens: {type: 'ARRAY', items: {type: 'OBJECT', properties: {
+        texto: {type: 'STRING'},
+        qtd: {type: 'NUMBER'},
+        catalogo_id: {type: 'STRING'},
+        kit_id: {type: 'STRING'},
+        certeza: {type: 'STRING', enum: ['alta', 'media', 'baixa']}
+      }, required: ['texto', 'qtd', 'catalogo_id', 'certeza']}}
+    }, required: ['base_id', 'itens']}},
+    observacao: {type: 'STRING'}
+  },
+  required: ['pedidos']
+};
+/* Erro do Google vem CRU na tela: "API key not valid", cota, cobrança — é ele que diz o que fazer. */
+async function chamaGeminiIA(partes){
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODELO_IA + ':generateContent', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'x-goog-api-key': chaveIA()},
+    body: JSON.stringify({
+      contents: [{role: 'user', parts: partes}],
+      generationConfig: {temperature: 0, maxOutputTokens: 32768,
+                         responseMimeType: 'application/json', responseSchema: ESQUEMA_PEDIDO_IA}
+    })
+  });
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error('Gemini respondeu HTTP ' + r.status + ': ' + ((j.error && j.error.message) || r.statusText || 'sem detalhe'));
+  const c = (j.candidates || [])[0];
+  if(!c) throw new Error('o Gemini não devolveu resposta' +
+    (j.promptFeedback && j.promptFeedback.blockReason ? ' (bloqueado: ' + j.promptFeedback.blockReason + ')' : ''));
+  if(c.finishReason === 'MAX_TOKENS')
+    throw new Error('a resposta da IA veio CORTADA (requisição grande demais) — divida o arquivo em partes e importe uma de cada vez');
+  const txt = ((c.content || {}).parts || []).map(p => p.text || '').join('');
+  try{ return JSON.parse(txt); }
+  catch(e){ throw new Error('a IA devolveu algo que não é JSON (' + (c.finishReason || '?') + '): ' + txt.slice(0, 160)); }
+}
+
+async function lerParaPedidoIA(file){
+  janela('<h3>📥 Lendo ' + esc(file.name) + '…</h3>' +
+    '<p style="color:var(--txt2);font-size:12.5px;margin:0">Tirando o texto do arquivo e pedindo à IA para casar cada linha ' +
+    'com o catálogo. Costuma levar de 5 a 30 segundos. Nada é gravado antes da sua conferência.</p>');
+  try{
+    const doc = await textoDoArquivoIA(file);
+    if(doc.texto && doc.texto.length > TETO_TEXTO_IA)
+      throw new Error('o arquivo tem ' + fmtN(doc.texto.length, 0) + ' caracteres de texto e o limite é ' +
+                      fmtN(TETO_TEXTO_IA, 0) + ' — divida em partes');
+    if(doc.pdf && doc.pdf.byteLength > TETO_PDF_IA) throw new Error('PDF escaneado grande demais (máx. 15 MB)');
+    if(!doc.texto.trim() && !doc.pdf) throw new Error('não achei texto nenhum nesse arquivo');
+    const partes = [{text: promptPedidoIA()}];
+    if(doc.pdf) partes.push({text: 'DOCUMENTO: ' + file.name + ' (PDF escaneado, em anexo)'},
+                            {inlineData: {mimeType: 'application/pdf', data: base64DeBuffer(doc.pdf)}});
+    else partes.push({text: 'DOCUMENTO: ' + file.name + ' — ' + doc.tipo + '\n\n' + doc.texto});
+    const resp = await chamaGeminiIA(partes);
+    IMPORT_IA = propostaIA(resp, file.name, doc.tipo);
+    if(!IMPORT_IA.pedidos.length) throw new Error('a IA não achou nenhuma ferramenta para comprar nesse arquivo' +
+                                                  (IMPORT_IA.obs ? ' (' + IMPORT_IA.obs + ')' : ''));
+    pintaImportIA();
+  }catch(e){
+    janela('<h3>Não deu para importar ' + esc(file.name) + '</h3>' +
+      '<div class="aviso er">' + esc(e && e.message ? e.message : String(e)) + '</div>' +
+      '<div class="linha"><button onclick="telaChaveIA(false)">🔑 Trocar a chave</button>' +
+      '<button class="primario" onclick="fechaJanela()">Fechar</button></div>');
+  }
+}
+
+/* A resposta da IA vira linhas para conferir. O id da IA só vale se existir no
+   catálogo; medida diferente da do cadastro acende a linha. Quando a IA não acha,
+   o próprio app tenta (mesmo tipo + mesma medida, a regra do cadastro). */
+function propostaIA(resp, arquivo, tipo){
+  garanteBases(); garanteKits();
+  const outra = BD.bases.find(b => b.livre);
+  const pedidos = ((resp && resp.pedidos) || []).map(pd => {
+    const baseTexto = String(pd.base_texto || '').trim();
+    let b = base(pd.base_id);
+    if(!b && baseTexto) b = baseDoTextoIA(baseTexto) || outra;
+    const itens = (pd.itens || []).map(it => {
+      const texto = String(it.texto || '').trim();
+      const n = Math.round(+it.qtd);
+      if(!texto || n === 0) return null;
+      const linha = {texto, qtd: n > 0 ? n : 1, certeza: it.certeza || 'baixa', nota: ''};
+      if(!(n > 0)){ linha.certeza = 'baixa'; linha.nota = 'quantidade não lida — confira'; }
+      const k = kit(it.kit_id);
+      const f = BD.catalogo.find(c => c.id === it.catalogo_id);
+      if(k) linha.escolha = 'kit:' + k.id;
+      else if(f){
+        linha.escolha = 'cat:' + f.id;
+        if(medidas(texto).size && !mesmasMedidas(f.nome, texto)){
+          linha.certeza = 'baixa'; linha.nota = 'a medida escrita não bate com a do catálogo — confira';
+        }
+      } else {
+        // 1º mesmo tipo + mesma medida; 2º texto sem medida que casa com UMA ferramenta só pelo nome
+        const p = acheParecido(texto);
+        const porNome = medidas(texto).size ? [] : buscaCatalogo(chaveNome(texto));
+        const sug = (p && p.p >= 0.85) ? p.f : (porNome.length === 1 ? porNome[0] : null);
+        if(sug){ linha.escolha = 'cat:' + sug.id; linha.certeza = 'baixa';
+                 linha.nota = 'a IA não achou; sugestão do catálogo — confira a medida'; }
+        else {
+          linha.escolha = 'novo';
+          if(porNome.length > 1){ linha.certeza = 'baixa';
+            linha.nota = 'há ' + porNome.length + ' no catálogo com esse nome (medidas diferentes) — escolha qual em "Vira no pedido"'; }
+          else if(it.catalogo_id) linha.nota = 'a IA indicou um item que não existe no catálogo';
+        }
+      }
+      return linha;
+    }).filter(Boolean);
+    return {baseId: b ? b.id : '', baseTexto, itens};
+  }).filter(p => p.itens.length);
+  return {arquivo, tipo, obs: String((resp && resp.observacao) || '').trim(), pedidos};
+}
+
+/* nome da base como a requisição escreve ("São Bernardo", "Eletroposto", "SM") → cadastro */
+const APELIDOS_BASE = {sbc: ['SBC', 'SAO BERNARDO', 'ELETROPOSTO'], osasco: ['OSASCO'], mooca: ['MOOCA'],
+                       sao_mateus: ['SAO MATEUS', 'SM']};
+function baseDoTextoIA(t){
+  const k = ' ' + chaveNome(t) + ' ';
+  return BD.bases.find(x => !x.livre && (chaveNome(x.nome) === k.trim() ||
+    (APELIDOS_BASE[x.id] || []).some(a => k.includes(' ' + a + ' ')))) || null;
+}
+function opcoesIA(escolhida, texto){
+  garanteKits();
+  const kits = (BD.kits || []).map(k =>
+    '<option value="kit:' + k.id + '"' + (escolhida === 'kit:' + k.id ? ' selected' : '') + '>🧰 ' + esc(k.nome) + '</option>').join('');
+  const cat = BD.catalogo.slice().sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')).map(f =>
+    '<option value="cat:' + f.id + '"' + (escolhida === 'cat:' + f.id ? ' selected' : '') + '>' + esc(f.nome) + '</option>').join('');
+  return '<option value="novo"' + (escolhida === 'novo' ? ' selected' : '') + '>➕ cadastrar nova: ' + esc(texto.slice(0, 50)) + '</option>' +
+    '<option value="fora"' + (escolhida === 'fora' ? ' selected' : '') + '>— não pedir —</option>' +
+    (kits ? '<optgroup label="Kits">' + kits + '</optgroup>' : '') +
+    '<optgroup label="Catálogo">' + cat + '</optgroup>';
+}
+function pintaImportIA(){
+  const imp = IMPORT_IA; if(!imp) return;
+  garanteBases();
+  const vaiPedir = pd => pd.itens.filter(l => l.escolha !== 'fora');
+  const nPed = imp.pedidos.filter(pd => vaiPedir(pd).length).length;
+  const amarelas = imp.pedidos.reduce((s, pd) => s + pd.itens.filter(l => l.certeza !== 'alta' && l.escolha !== 'fora').length, 0);
+  const novas = imp.pedidos.reduce((s, pd) => s + pd.itens.filter(l => l.escolha === 'novo').length, 0);
+  janela('<h3>📥 Conferir o que a IA leu de ' + esc(imp.arquivo) + '</h3>' +
+    '<p style="color:var(--txt2);font-size:12.5px;margin-top:0">' + esc(imp.tipo) + ' · ' +
+      imp.pedidos.reduce((s, pd) => s + pd.itens.length, 0) + ' linhas em ' + imp.pedidos.length + ' pedido(s). ' +
+      'Nada foi gravado ainda. Em <b style="color:var(--alerta)">amarelo</b>, o que a IA não teve certeza — confira a coluna "Vira no pedido".</p>' +
+    (imp.obs ? '<div class="aviso at">A IA avisou: ' + esc(imp.obs) + '</div>' : '') +
+    imp.pedidos.map((pd, i) => {
+      const b = base(pd.baseId);
+      return '<div style="border:1px solid var(--linha);border-radius:10px;padding:12px;margin-bottom:12px">' +
+        '<div class="linha" style="margin-bottom:10px">' +
+          '<div style="flex:0 0 220px"><label class="campo">Pedido ' + (i + 1) + ' — base</label>' +
+          '<select onchange="edImpIA(' + i + ',-1,\'baseId\',this.value)">' +
+            '<option value=""' + (!b ? ' selected' : '') + '>— escolha a base —</option>' +
+            BD.bases.map(x => '<option value="' + x.id + '"' + (b && b.id === x.id ? ' selected' : '') + '>' + esc(x.nome) + '</option>').join('') +
+          '</select></div>' +
+          (b && b.livre ? '<div class="cresce"><label class="campo">Nome da base / destino</label>' +
+            '<input value="' + esc(pd.baseTexto) + '" onchange="edImpIA(' + i + ',-1,\'baseTexto\',this.value)"></div>' : '') +
+          (pd.baseTexto && !(b && b.livre) ? '<div style="align-self:end;color:var(--txt2);font-size:12px">no arquivo: ' + esc(pd.baseTexto) + '</div>' : '') +
+        '</div>' +
+        '<div class="tabwrap"><table><thead><tr><th>No arquivo</th><th class="num" style="width:80px">Qtd</th>' +
+          '<th>Vira no pedido</th></tr></thead><tbody>' +
+        pd.itens.map((l, n) => {
+          const amarela = l.certeza !== 'alta' && l.escolha !== 'fora';
+          return '<tr' + (amarela ? ' style="background:rgba(255,171,0,.10)"' : '') + '>' +
+            '<td>' + esc(l.texto) + (l.nota ? '<div style="color:var(--alerta);font-size:11px;margin-top:2px">' + esc(l.nota) + '</div>' : '') + '</td>' +
+            '<td class="num"><input style="width:64px;text-align:right" value="' + l.qtd + '" ' +
+              'onchange="edImpIA(' + i + ',' + n + ',\'qtd\',this.value)"></td>' +
+            '<td><select style="width:100%" onchange="edImpIA(' + i + ',' + n + ',\'escolha\',this.value)">' +
+              opcoesIA(l.escolha, l.texto) + '</select></td></tr>';
+        }).join('') +
+        '</tbody></table></div></div>';
+    }).join('') +
+    (novas ? '<div class="aviso at">' + novas + ' linha(s) vão virar ferramenta NOVA no catálogo, sem preço — ' +
+             'o preço entra quando a nota chegar.</div>' : '') +
+    '<div class="linha" style="margin-top:6px">' +
+      '<button class="primario" onclick="criaPedidosIA()"' + (nPed ? '' : ' disabled') + '>Criar ' + nPed +
+        ' pedido' + (nPed === 1 ? '' : 's') + ' em rascunho</button>' +
+      '<button onclick="IMPORT_IA=null;fechaJanela()">Cancelar</button>' +
+      (amarelas ? '<span style="color:var(--alerta);font-size:12px;margin-left:auto">' + amarelas + ' linha(s) em amarelo para conferir</span>' : '') +
+    '</div>');
+}
+function edImpIA(i, n, chave, val){
+  const pd = IMPORT_IA && IMPORT_IA.pedidos[i]; if(!pd) return;
+  if(n < 0){ pd[chave] = String(val); pintaImportIA(); return; }
+  const l = pd.itens[n]; if(!l) return;
+  if(chave === 'qtd'){
+    const q = Math.round(numBR(val) ?? parseFloat(val));
+    l.qtd = q > 0 ? q : 1;
+  } else { l.escolha = val; l.certeza = 'alta'; l.nota = ''; }   // escolha sua = conferida
+  pintaImportIA();
+}
+function criaPedidosIA(){
+  const imp = IMPORT_IA; if(!imp) return;
+  garanteFornecedores(); garanteBases(); garanteKits();
+  const semBase = imp.pedidos.filter(pd => pd.itens.some(l => l.escolha !== 'fora') && !base(pd.baseId));
+  if(semBase.length){ aviso('Escolha a base de cada pedido antes de criar.', 4500); return; }
+  const unico = BD.fornecedores.length === 1 ? BD.fornecedores[0] : null;
+  const agora = new Date(), criados = [];
+  let novas = 0;
+  for(const pd of imp.pedidos){
+    const linhas = pd.itens.filter(l => l.escolha !== 'fora' && l.qtd > 0);
+    if(!linhas.length) continue;
+    const b = base(pd.baseId);
+    const p = {id: id(), numero: proxNumero(),
+               fornecedorId: unico ? unico.id : '', fornecedor: unico ? unico.nome : '', contato: '',
+               baseId: b.id, base: b.livre ? (pd.baseTexto || '') : b.nome,
+               obs: 'Importado de ' + imp.arquivo + ' com IA em ' + agora.toLocaleDateString('pt-BR') + '.',
+               status: 'rascunho', itens: [], historico: [{status: 'rascunho', iso: hojeISO()}],
+               criadoEm: agora.toISOString()};
+    BD.pedidos.push(p);          // antes do próximo proxNumero(), senão dois pedidos teriam o mesmo número
+    for(const l of linhas){
+      if(l.escolha.startsWith('kit:')){ const k = kit(l.escolha.slice(4)); if(k) poeKitNoPedido(p, k, l.qtd); continue; }
+      let f = l.escolha.startsWith('cat:') ? BD.catalogo.find(c => c.id === l.escolha.slice(4)) : null;
+      if(!f){
+        // ferramenta nova — mas mesmo tipo + mesma medida já cadastrado é a mesma (regra do catálogo)
+        f = BD.catalogo.find(c => canon(c.nome) === canon(l.texto));
+        if(!f){
+          f = {id: id(), nome: l.texto, apelidos: [], un: 'UN', categoria: '', hist: [],
+               criadoEm: agora.toISOString(), origem: 'importado com IA de ' + imp.arquivo};
+          BD.catalogo.push(f); novas++;
+        }
+      }
+      const ja = p.itens.find(x => x.catId === f.id && !x.kitId);
+      if(ja) ja.qtd += l.qtd;
+      else p.itens.push({catId: f.id, nome: f.nome, un: f.un || 'UN', qtd: l.qtd, preco: precoUsado(f) || 0});
+    }
+    criados.push(p);
+  }
+  IMPORT_IA = null;
+  if(!criados.length){ fechaJanela(); aviso('Nenhuma linha marcada para pedir.'); return; }
+  BD.cfg.pedidoAberto = criados.length === 1 ? criados[0].id : null;
+  salva(); fechaJanela(); pintaTudo(); window.scrollTo(0, 0);
+  aviso(criados.length + ' pedido(s) em rascunho: ' + criados.map(p => p.numero + ' ' + nomeBase(p)).join(', ') +
+        (novas ? ' · ' + novas + ' ferramenta(s) nova(s) no catálogo, sem preço' : ''), 7000);
 }
 
 /* Endereço de entrega de cada base — é o que o fornecedor precisa para entregar. */
@@ -2709,7 +3099,7 @@ document.getElementById('janela').addEventListener('click', e => {
   if(e.target.id === 'janela') fechaJanela();
 });
 
-const APP_VERSAO = 'v19 · 21/09/2026';
+const APP_VERSAO = 'v20 · 11/12/2026';
 /* Duas abas do app gravam no mesmo lugar: a última a salvar apaga o que a outra fez. */
 window.addEventListener('storage', function(e){
   if(e.key !== CHAVE_LS) return;
